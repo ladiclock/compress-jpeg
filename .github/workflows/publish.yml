@@ -1,0 +1,53 @@
+name: Build and publish
+on:
+    workflow_dispatch:
+    push:
+        branches: [main]
+
+permissions:
+    contents: read
+    id-token: write # required for trusted publishing
+
+jobs:
+    publish:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v6
+
+            - uses: actions/setup-node@v6
+              with:
+                  node-version: "24"
+                  registry-url: "https://registry.npmjs.org"
+
+            - name: Compare Cargo.toml version with npm
+              id: check
+              run: |
+                  NAME=$(grep -m1 '^name' Cargo.toml | sed -E 's/name *= *"([^"]+)"/\1/')
+                  LOCAL=$(grep -m1 '^version' Cargo.toml | sed -E 's/version *= *"([^"]+)"/\1/')
+                  NPM=$(npm view "$NAME" version 2>/dev/null || true)
+                  echo "Cargo.toml: $LOCAL | npm: ${NPM:-not published}"
+
+                  if [ -z "$NPM" ]; then
+                      echo "publish=true" >> "$GITHUB_OUTPUT"
+                  elif [ "$LOCAL" != "$NPM" ] && [ "$(printf '%s\n%s\n' "$NPM" "$LOCAL" | sort -V | tail -n1)" = "$LOCAL" ]; then
+                      echo "publish=true" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "publish=false" >> "$GITHUB_OUTPUT"
+                      echo "Nothing to publish."
+                  fi
+
+            - if: steps.check.outputs.publish == 'true'
+              uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: wasm32-unknown-unknown
+
+            - if: steps.check.outputs.publish == 'true'
+              run: cargo install wasm-pack
+
+            - if: steps.check.outputs.publish == 'true'
+              run: wasm-pack build --target web --release
+
+            - if: steps.check.outputs.publish == 'true'
+              name: Publish to npm
+              run: npm publish
+              working-directory: pkg
